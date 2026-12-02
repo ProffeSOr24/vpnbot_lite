@@ -8,7 +8,7 @@ RUN git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-go.git /src/go 
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl unzip tzdata iproute2 iptables \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip wget procps iputils-ping tzdata iproute2 iptables \
     && rm -rf /var/lib/apt/lists/*
 
 # Latest Xray at build time. Later updates are installed from the bot into /data/bin.
@@ -32,6 +32,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY VERSION CHANGELOG.md ./
 COPY app ./app
+COPY scripts/bench.sh ./scripts/bench.sh
 
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data
 VOLUME /data
