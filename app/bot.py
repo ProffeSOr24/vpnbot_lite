@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import signal
 import tempfile
 import time
 from pathlib import Path
@@ -87,7 +88,49 @@ def setup(service: Service) -> Router:
     def menu_markup() -> InlineKeyboardMarkup:
         return kb([("👥 Пользователи", "users"), ("📊 Сервер", "server")],
                   [("⬆️ Обновления", "updates"), ("⚙️ Настройки", "settings")],
-                  [("💾 Бэкап", "backup"), ("📜 Логи", "logs")])
+                  [("💾 Бэкап", "backup"), ("📜 Логи", "logs")],
+                  [("⚡ Замер скорости", "bench")])
+
+    bench_lock = asyncio.Lock()
+
+    @router.callback_query(F.data == "bench")
+    async def bench(cb: CallbackQuery) -> None:
+        if bench_lock.locked():
+            await cb.answer("Замер уже идёт")
+            return
+        async with bench_lock:
+            await cb.answer()
+            await cb.message.answer("⏳ Замер запущен. Пришлю результат сюда.")
+            script = Path(__file__).resolve().parents[1] / "scripts" / "bench.sh"
+            try:
+                with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as log:
+                    proc = await asyncio.create_subprocess_exec(
+                        "bash", str(script), cwd=work, start_new_session=True,
+                        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": work, "TERM": "dumb",
+                             "TZ": os.environ.get("TZ", "UTC")},
+                        stdout=log, stderr=asyncio.subprocess.STDOUT)
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=1200)
+                        status = f"Замер завершён. Код выхода: {proc.returncode}."
+                    except asyncio.TimeoutError:
+                        status = "Замер остановлен по таймауту (20 минут)."
+                    finally:
+                        if proc.returncode is None:
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            await proc.wait()
+                    log.seek(0)
+                    output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log.read().decode(errors="replace"))
+            except OSError as exc:
+                await cb.message.answer(f"Ошибка запуска bench.sh: {exc}", parse_mode=None)
+                return
+            await cb.message.answer(status)
+            for offset in range(0, len(output), 2000):
+                chunk = output[offset:offset + 2000]
+                if chunk.strip():
+                    await cb.message.answer(chunk, parse_mode=None)
 
     def menu_text() -> str:
         users = db.users()
