@@ -57,6 +57,26 @@ def fmt_uptime(seconds: float) -> str:
     return f"{d}д {h}ч {rem // 60}м" if d else f"{h}ч {rem // 60}м"
 
 
+def speed_report(output: str, timed_out: bool) -> str:
+    rows = []
+    for line in output.splitlines():
+        node, sep, payload = line.partition("\t")
+        if not sep:
+            continue
+        try:
+            result = json.loads(payload)
+            down = result["download"]["bandwidth"] * 8 / 1_000_000
+            up = result["upload"]["bandwidth"] * 8 / 1_000_000
+            ping = result["ping"]["latency"]
+            values = f"↓ {down:.1f} · ↑ {up:.1f} Мбит/с · {ping:.0f} мс"
+        except (ValueError, KeyError, TypeError):
+            values = "нет замера"
+        rows.append(f"<b>{html.escape(node)}</b>\n{values}")
+    if timed_out:
+        rows.append("Время замера истекло.")
+    return "⚡ <b>Скорость сети VPS</b>\n\n" + "\n\n".join(rows or ["Измерить скорость не удалось."])
+
+
 def setup(service: Service) -> Router:
     router = Router()
     router.message.filter(F.from_user.id.in_(config.ADMIN_IDS))
@@ -100,7 +120,7 @@ def setup(service: Service) -> Router:
             return
         async with bench_lock:
             await cb.answer()
-            await cb.message.answer("⏳ Замер запущен. Пришлю результат сюда.")
+            progress = await cb.message.answer("⏳ Измеряю скорость…")
             script = Path(__file__).resolve().parents[1] / "scripts" / "bench.sh"
             try:
                 with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as log:
@@ -111,9 +131,9 @@ def setup(service: Service) -> Router:
                         stdout=log, stderr=asyncio.subprocess.STDOUT)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=1200)
-                        status = f"Замер завершён. Код выхода: {proc.returncode}."
+                        timed_out = False
                     except asyncio.TimeoutError:
-                        status = "Замер остановлен по таймауту (20 минут)."
+                        timed_out = True
                     finally:
                         if proc.returncode is None:
                             try:
@@ -122,15 +142,11 @@ def setup(service: Service) -> Router:
                                 pass
                             await proc.wait()
                     log.seek(0)
-                    output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log.read().decode(errors="replace"))
-            except OSError as exc:
-                await cb.message.answer(f"Ошибка запуска bench.sh: {exc}", parse_mode=None)
+                    output = log.read().decode(errors="replace")
+            except OSError:
+                await progress.edit_text("Не удалось запустить замер скорости.")
                 return
-            await cb.message.answer(status)
-            for offset in range(0, len(output), 2000):
-                chunk = output[offset:offset + 2000]
-                if chunk.strip():
-                    await cb.message.answer(chunk, parse_mode=None)
+            await progress.edit_text(speed_report(output, timed_out), parse_mode="HTML")
 
     def menu_text() -> str:
         users = db.users()
