@@ -32,7 +32,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY VERSION CHANGELOG.md ./
 COPY app ./app
-COPY scripts/bench.sh ./scripts/bench.sh
+COPY scripts/bench.sh scripts/migration_preview.py ./scripts/
 
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data
 VOLUME /data

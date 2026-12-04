@@ -1,0 +1,20 @@
+# Use the backend that enforces max_depth.
+[features]
+multi_agent_v2 = false
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 1
+max_depth = 1
+
+[agents.tester]
+description = "Tester: tests, logs, failure diagnosis and independent behavior checks."
+config_file = "roles/tester.toml"
+
+[agents.developer]
+description = "Developer: focused code analysis and technical advice."
+config_file = "roles/developer.toml"
+
+[agents.researcher]
+description = "Researcher: current API, library and technology documentation."
+config_file = "roles/researcher.toml"

@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # a version that does not start is never built — servers keep the previous image
       - uses: actions/setup-python@v5
@@ -26,7 +28,10 @@ jobs:
       - name: Check the bot starts
         run: |
           pip install -q -r requirements.txt pyflakes
-          python -m pyflakes app tests
+          python -m pyflakes app tests scripts/migration*.py
+          bash -n vpn.sh
+          bash -n scripts/migration_tls_preview.sh
+          python -m unittest discover -s tests -p 'test_migration*.py'
           python tests/startup_test.py
           VLESS=0 python tests/startup_test.py   # AmneziaWG-only mode starts too, without Xray
 
