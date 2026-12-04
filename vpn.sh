@@ -475,6 +475,7 @@ prepare_migration() {
     fi
     [ "$(docker run --rm --entrypoint cat "$image" /srv/VERSION)" = "$(cat VERSION)" ] || die "версия образа отличается"
     docker pull caddy:2.10-alpine
+    cmd_migration_save_baseline preload
     docker image inspect --format '{{.Id}}' "$image" > "$migration_state/image"
     cat > /etc/systemd/system/vpnbot-lite-migration.service <<EOF
 [Unit]
@@ -523,7 +524,17 @@ migration_start_target() {
         ufw allow "$(env_port SUB_HTTPS_PORT 2443)/tcp"
     fi
     install_update_unit
+    rm -f data/migration.started
+    touch data/migration.startup
     docker compose up -d --wait --wait-timeout 150
+    for _ in $(seq 30); do
+        if [ -f data/migration.started ]; then
+            rm -f data/migration.started
+            return
+        fi
+        sleep 1
+    done
+    die "новый бот не подтвердил готовность Telegram и ядер VPN"
 }
 
 cmd_update() {
@@ -615,6 +626,7 @@ cmd_migration_save_baseline() {
         [ "$(docker run --rm --network none --entrypoint cat "$image" /srv/VERSION)" = "$ver" ] || die "неверная версия образа отката"
         docker tag "$image" vpnbot-lite:previous
     fi
+    if [ "${1:-}" = preload ]; then return; fi
     mkdir -p data
     printf '%s %s\n' "$head" "$ver" > data/rollback.info.tmp
     mv -f data/rollback.info.tmp data/rollback.info

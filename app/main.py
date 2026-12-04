@@ -321,6 +321,13 @@ async def main() -> None:
     await bot.set_my_commands([BotCommand(command="menu", description="Главное меню"),
                                BotCommand(command="cancel", description="Отменить ввод")])
 
+    # During cutover the coordinator needs both Telegram readiness and the
+    # configured VPN cores; the container healthcheck only probes subscriptions.
+    migration_start = config.DATA_DIR / "migration.startup"
+    if migration_start.is_file() and not error and all(
+            core.running for core in (service.xray, service.awg) if core.wanted):
+        migration_start.rename(config.DATA_DIR / "migration.started")
+
     previous = service.db.get("bot_version")
     service.db.set("bot_version", config.VERSION)
     auto = service.db.get("autoupdate_pending") == config.VERSION  # this start is the night update we asked for
