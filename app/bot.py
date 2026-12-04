@@ -22,6 +22,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, FSInputFile, Inline
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from . import changelog, config, report, watch
+from .migration_ui import setup_migration
 from .cores import latest_tag, plain_version
 from .service import PROTOS, Service, fmt_bytes, uses
 from .sub import qr_png
@@ -171,6 +172,8 @@ def setup(service: Service) -> Router:
     async def cancel(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer("Отменено.", reply_markup=menu_markup())
+
+    setup_migration(router, kb, show)
 
     # ---------- users ----------
     ICON = {"both": "🔗📡", "vless": "🔗", "awg": "📡"}
@@ -777,7 +780,7 @@ def setup(service: Service) -> Router:
                         [("Маскировка новых AWG-конфигов: "
                           + ("QUIC" if s.get("awg_client_profile", "quic") == "quic" else "как у сервера"),
                           "set:awgprof")],
-                        [("📍 Адрес сервера", "set:host")], BACK)
+                        [("📍 Адрес сервера", "set:host")], [("🚚 Переезд на новый VPS", "mig")], BACK)
             return text, markup
         text = (f"<b>Настройки</b>\n\n"
                 f"Адрес сервера: <code>{html.escape(service.host)}</code>\n"
@@ -809,7 +812,7 @@ def setup(service: Service) -> Router:
                     [("Маскировка новых AWG-конфигов: "
                       + ("QUIC" if s.get("awg_client_profile", "quic") == "quic" else "как у сервера"), "set:awgprof")],
                     [(f"Блок рекламы: {on('block_ads')}", "set:ads"), ("📍 Адрес сервера", "set:host")],
-                    BACK)
+                    [("🚚 Переезд на новый VPS", "mig")], BACK)
         return text, markup
 
     @router.callback_query(F.data == "settings")

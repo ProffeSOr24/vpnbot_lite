@@ -455,7 +455,84 @@ cmd_cleanup() {
     log "Освобождено: $(( (before > after ? before - after : 0) / 1048576 )) МБ, диск занят на $(df --output=pcent / | tail -1 | tr -d ' ')"
 }
 
+migration_state=/var/lib/vpnbot-lite-migration
+
+migration_host() {
+    python3 "$DIR/scripts/migration_host.py" "$1" --project "$DIR"
+}
+
+prepare_migration() {
+    need_root
+    [ ! -e .env ] && [ ! -e data ] || die "требуется чистый каталог проекта"
+    [ -c /dev/net/tun ] || die "на VPS отсутствует /dev/net/tun"
+    command -v python3 >/dev/null && command -v openssl >/dev/null || die "установите python3 и openssl"
+    install_docker
+    install -d -m 700 "$migration_state"
+    local image
+    image="$(image_ref)-$(cat VERSION)"
+    if ! docker pull "$image"; then
+        docker build -t "$image" .
+    fi
+    [ "$(docker run --rm --entrypoint cat "$image" /srv/VERSION)" = "$(cat VERSION)" ] || die "версия образа отличается"
+    docker pull caddy:2.10-alpine
+    docker image inspect --format '{{.Id}}' "$image" > "$migration_state/image"
+    cat > /etc/systemd/system/vpnbot-lite-migration.service <<EOF
+[Unit]
+Description=VPN Bot Lite migration receiver
+After=network-online.target docker.service
+
+[Service]
+WorkingDirectory=$DIR
+ExecStart=/usr/bin/python3 "$DIR/scripts/migration_transfer.py" prepare --project "$DIR" --state "$migration_state"
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    if [ -e "$migration_state/transport.json" ]; then
+        systemctl stop vpnbot-lite-migration.service
+        if ! migration_host reset-pairing; then
+            systemctl start vpnbot-lite-migration.service
+            return 1
+        fi
+    fi
+    systemctl enable vpnbot-lite-migration.service
+    systemctl restart vpnbot-lite-migration.service
+    log "Разрешите TCP 24443 от исходного VPS в сетевом экране хостера и в UFW."
+    for _ in $(seq 20); do
+        if python3 "$DIR/scripts/migration_transfer.py" show-code --state "$migration_state" 2>/dev/null; then return; fi
+        sleep 1
+    done
+    die "код недоступен: проверьте systemctl status vpnbot-lite-migration и migration-status"
+}
+
+migration_start_target() {
+    need_root
+    [ -s "$migration_state/image" ] || die "отсутствует подготовленный образ"
+    local image
+    image=$(image_ref)
+    [ -n "$image" ] || image=vpnbot-lite:local
+    docker tag "$(cat "$migration_state/image")" "$image"
+    env_set VPNBOT_IMAGE "$image"
+    tune_kernel
+    open_firewall
+    if [ "$(env_get COMPOSE_PROFILES)" = https ] && command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
+        ufw allow 80/tcp
+        ufw allow "$(env_port SUB_HTTPS_PORT 2443)/tcp"
+    fi
+    install_update_unit
+    docker compose up -d --wait --wait-timeout 150
+}
+
 cmd_update() {
+    if [ -f data/migration.request ] && [ -f data/update.request ]; then
+        rm -f data/update.request
+        migration_host dispatch
+        return
+    fi
+    migration_host guard
     # the bot asks for a cleanup or a rollback through the same systemd unit as for an update
     if grep -q '^cleanup' data/update.request 2>/dev/null; then
         rm -f data/update.request
@@ -520,6 +597,29 @@ wait_healthy() {
     return 1
 }
 
+# A freshly migrated host has no previous container. Keep a verified 1.38.3
+# image locally before handing it the production domain.
+cmd_migration_save_baseline() {
+    local head=003d4b68d23584ce6f31f01302a01613dcd3a20f ver=1.38.3
+    local image=ghcr.io/proffesor24/vpnbot-lite:main-1.38.3 tree
+    [ "$(git show "$head:VERSION")" = "$ver" ] || die "для отката нужен полный git clone с версией 1.38.3"
+    if [ "$(docker run --rm --pull=never --network none --entrypoint cat vpnbot-lite:previous /srv/VERSION 2>/dev/null || true)" != "$ver" ]; then
+        if ! docker image inspect "$image" >/dev/null 2>&1 && ! docker pull "$image"; then
+            tree=$(mktemp -d)
+            if ! git archive "$head" | tar -x -C "$tree" || ! docker build -t "$image" "$tree"; then
+                rm -rf -- "$tree"
+                die "не удалось подготовить образ отката 1.38.3"
+            fi
+            rm -rf -- "$tree"
+        fi
+        [ "$(docker run --rm --network none --entrypoint cat "$image" /srv/VERSION)" = "$ver" ] || die "неверная версия образа отката"
+        docker tag "$image" vpnbot-lite:previous
+    fi
+    mkdir -p data
+    printf '%s %s\n' "$head" "$ver" > data/rollback.info.tmp
+    mv -f data/rollback.info.tmp data/rollback.info
+}
+
 cmd_rollback() {
     local head ver image base
     [ -s data/rollback.info ] || die "нет сохранённой предыдущей версии (откат возможен после обновления)"
@@ -551,6 +651,11 @@ cmd_rollback() {
 }
 
 case "${1:-}" in
+    install|restart|rollback|https|https-cert|ddns|stealth|import-awg)
+        if [ -d "$migration_state" ]; then migration_host guard; fi ;;
+esac
+
+case "${1:-}" in
     install) shift; cmd_install "$@" ;;
     update) cmd_update; exit 0 ;;
     https) shift; cmd_https "$@" ;;
@@ -559,6 +664,11 @@ case "${1:-}" in
     stealth) shift; cmd_stealth "$@" ;;
     doctor) cmd_doctor ;;
     cleanup) cmd_cleanup ;;
+    prepare-migration) prepare_migration ;;
+    migration-status) need_root; migration_host status ;;
+    migration-recover) need_root; migration_host recover ;;
+    migration-start-target) migration_start_target ;;
+    migration-save-baseline) need_root; cmd_migration_save_baseline ;;
     rollback) need_root; cmd_rollback; exit 0 ;;
     import-awg) shift; cmd_import_awg "$@" ;;
     restart) cmd_restart ;;  # пересоздать: подхватывает изменения .env (и VLESS=0 — только AmneziaWG)
